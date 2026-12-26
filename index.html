@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191b1a" media="(prefers-color-scheme: dark)">
+<title>Kit readings</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f1ea; --ink: #22261f; --soft: #62675d; --line: #d9d5ca; --accent: #a8431a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #191b1a; --ink: #eeece5; --soft: #a3a89f; --line: #353936; --accent: #f08a55; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.4 system-ui, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 28px 20px 40px; }
+  h1 { font-size: 17px; font-weight: 500; color: var(--soft); margin: 0; }
+  #value { font-size: 60px; font-weight: 700; line-height: 1.1; margin: 4px 0; font-variant-numeric: tabular-nums; }
+  #value small { font-size: 24px; font-weight: 500; color: var(--soft); margin-left: 6px; }
+  p { margin: 0; color: var(--soft); }
+  #status { font-size: 15px; margin-top: 4px; }
+  #status.bad { color: var(--accent); font-weight: 600; }
+  svg { display: block; width: 100%; height: 170px; margin-top: 24px; overflow: visible; }
+  .axis { display: flex; justify-content: space-between; font-size: 14px; color: var(--soft); margin-top: 6px; }
+  #range { font-size: 15px; margin-top: 10px; }
+  #list { margin-top: 24px; border-top: 1px solid var(--line); }
+  #list button { display: flex; justify-content: space-between; gap: 16px; width: 100%; min-height: 50px; align-items: center; padding: 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  #list b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #list [aria-pressed="true"] { color: var(--accent); }
+  #list button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .note { font-size: 14px; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="name">CO</h1>
+  <div id="value">–</div>
+  <p id="change"></p>
+  <p id="status" role="status">Loading…</p>
+  <svg id="chart" viewBox="0 0 480 170" preserveAspectRatio="none" role="img" aria-label="Last 24 hours"></svg>
+  <div class="axis"><span id="from"></span><span id="to"></span></div>
+  <p id="range"></p>
+  <div id="list"></div>
+  <p class="note">Not a safety alarm. Use a proper CO alarm near a wood burner. If CO is in kΩ, a drop usually means more gas.</p>
+</main>
+<script>
+// ---- Settings ----
+const KIT = 13808;            // your kit number
+const REFRESH_SECONDS = 60;   // how often to fetch the latest readings
+const HISTORY_MINUTES = 5;    // how often to redraw the 24-hour chart
+
+const API = "https://api.smartcitizen.me/v0/devices/" + KIT;
+// Sensor numbers for a kit 1.1. "like" is a fallback if the number differs.
+const SENSORS = [
+  { id: 16, name: "CO", like: /carbon monoxide|\bCO\b/i },
+  { id: 15, name: "NO₂", like: /nitrogen|\bNO2\b/i },
+  { id: 12, name: "Temperature", like: /temp/i },
+  { id: 13, name: "Humidity", like: /humid/i },
+  { id: 7,  name: "Noise", like: /noise|sound/i },
+  { id: 14, name: "Light", like: /light/i },
+  { id: 17, name: "Battery", like: /battery/i },
+];
+
+const $ = id => document.getElementById(id);
+let readings = [], chosen = "CO", history = [], historyFor = null, historyAt = 0, lastReading = null, failed = null;
+
+const unitOf = u => /ohm|Ω/i.test(u || "") ? "kΩ" : (u || "").replace("º", "°");
+const show = n => n.toLocaleString(undefined, { maximumFractionDigits: Math.abs(n) < 100 ? 1 : 0 });
+const clock = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const median = list => { const s = [...list].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+
+async function getJson(url) {
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error("Smart Citizen answered with error " + res.status);
+  return res.json();
+}
+
+async function update() {
+  try {
+    const data = await getJson(API);
+    const live = data.data.sensors.filter(s => typeof s.value === "number");
+    readings = SENSORS.map(want => {
+      const s = live.find(s => s.id === want.id) || live.find(s => want.like.test((s.measurement?.name || "") + " " + s.name));
+      return s && { name: want.name, id: s.id, value: s.value, unit: unitOf(s.unit) };
+    }).filter(Boolean);
+    lastReading = Date.parse(data.last_reading_at) || null;
+    failed = null;
+  } catch (e) {
+    failed = e instanceof TypeError ? "Can't reach Smart Citizen" : e.message;
+  }
+  draw();
+  if (!failed) await updateHistory();
+}
+
+async function updateHistory() {
+  const now = readings.find(r => r.name === chosen);
+  if (!now || (historyFor === chosen && Date.now() - historyAt < HISTORY_MINUTES * 60000)) return;
+  const asked = chosen, from = new Date(Date.now() - 86400000).toISOString();
+  try {
+    const data = await getJson(API + "/readings?sensor_id=" + now.id + "&rollup=10m&from=" + from);
+    if (asked !== chosen) return;   // another sensor was tapped meanwhile
+    history = data.readings.map(([t, v]) => [Date.parse(t), v]).filter(([t, v]) => t && typeof v === "number").sort((a, b) => a[0] - b[0]);
+    historyFor = asked; historyAt = Date.now();
+  } catch (e) { /* the latest value still shows; the chart is tried again next time */ }
+  draw();
+}
+
+function draw() {
+  const now = readings.find(r => r.name === chosen), past = historyFor === chosen ? history : [];
+  $("name").textContent = chosen;
+  $("value").textContent = now ? show(now.value) : "–";
+  if (now) { const u = document.createElement("small"); u.textContent = now.unit; $("value").append(u); }
+
+  const usual = past.length > 5 ? median(past.map(p => p[1])) : 0, off = now && usual ? Math.round((now.value - usual) / Math.abs(usual) * 100) : null;
+  $("change").textContent = off === null || chosen === "Temperature" ? "" : off === 0 ? "Same as its usual level today" : Math.abs(off) + "% " + (off > 0 ? "above" : "below") + " its usual level today";
+
+  const age = lastReading ? Math.round((Date.now() - lastReading) / 60000) : null, old = age !== null && age > 60;
+  $("status").textContent = failed ? failed + ". Trying again soon." : !now && readings.length ? "This kit has no " + chosen + " reading" : age === null ? "No readings yet" : old ? "Old reading, from " + new Date(lastReading).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Read " + (age < 1 ? "just now" : age + " min ago");
+  $("status").className = failed || old ? "bad" : "";
+
+  const chart = $("chart"); chart.replaceChildren();
+  $("from").textContent = $("to").textContent = $("range").textContent = "";
+  if (past.length > 1) {
+    const values = past.map(p => p[1]), low = Math.min(...values), high = Math.max(...values), span = high - low || 1;
+    const t0 = past[0][0], t1 = past[past.length - 1][0];
+    const x = t => (t - t0) / (t1 - t0) * 480, y = v => 160 - (v - low) / span * 150;
+    // A gap of over 40 minutes breaks the line, so missing data isn't drawn as if it were real.
+    const path = past.map(([t, v], i) => (i && t - past[i - 1][0] < 2400000 ? "L" : "M") + x(t).toFixed(1) + " " + y(v).toFixed(1)).join("");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    for (const [k, v] of Object.entries({ d: path, fill: "none", stroke: "var(--accent)", "stroke-width": 2.5, "stroke-linejoin": "round", "stroke-linecap": "round", "vector-effect": "non-scaling-stroke" })) line.setAttribute(k, v);
+    chart.append(line);
+    $("from").textContent = clock(t0); $("to").textContent = clock(t1);
+    $("range").textContent = "Lowest " + show(low) + ", highest " + show(high) + (now ? " " + now.unit : "");
+  }
+
+  $("list").replaceChildren(...readings.map(r => {
+    const b = document.createElement("button"), label = document.createElement("span"), value = document.createElement("b");
+    label.textContent = r.name; value.textContent = show(r.value) + " " + r.unit;
+    b.setAttribute("aria-pressed", r.name === chosen);
+    b.append(label, value);
+    b.onclick = () => { chosen = r.name; draw(); updateHistory(); scrollTo({ top: 0 }); };
+    return b;
+  }));
+}
+
+update();
+setInterval(() => { if (!document.hidden) update(); }, REFRESH_SECONDS * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) update(); });
+</script>
+</body>
+</html>
