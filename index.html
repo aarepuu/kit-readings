@@ -83,7 +83,7 @@ h1 { font-size: 19px; font-weight: 500; margin: 0; color: var(--iron-ink); }
   <div class="hearth"></div>
   <div id="logs"></div>
   <p class="note"><strong>This isn't a safety alarm.</strong> Low flames don't mean safe air. Always use a proper CO alarm near a wood burner.</p>
-  <p class="note"><strong>CO level</strong> compares the sensor with Smart Citizen's approximate clean-air baseline. 1× matches the baseline, and higher means more gas. It isn't ppm, as this sensor isn't calibrated.</p>
+  <p class="note"><strong>CO level</strong> compares the sensor with its usual reading here when no fire is lit. 1× is normal, and higher means more gas. It isn't ppm, as this sensor isn't calibrated.</p>
   <p class="note"><strong>NO₂ level</strong> compares the sensor with its own last 24 hours. 1× is usual, and higher means more gas.</p>
   <p class="note">The flames grow as CO rises above its usual level today.</p>
 </main>
@@ -93,7 +93,7 @@ const KIT = 13808;            // your kit number
 const REFRESH_SECONDS = 60;   // how often to fetch the latest readings
 const HISTORY_MINUTES = 5;    // how often to redraw the 24-hour graph
 const FULL_FIRE = 50;         // % above CO's usual level that gives the tallest flames
-const CO_BASELINE = 75;       // R0 in kΩ: the CO sensor's resistance in clean air, as Smart Citizen approximates it
+const CO_BASELINE = 232;      // the CO sensor's usual kΩ in this room with no fire lit (230 to 233, December 2026)
 const NO2_BASELINE = null;    // null compares NO₂ with its own last 24 hours. Or put this kit's clean-air kΩ here
 
 const API = "https://api.smartcitizen.me/v0/devices/" + KIT;
